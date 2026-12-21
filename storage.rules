@@ -1,0 +1,123 @@
+rules_version = '2';
+
+// Fix My Campus — Firebase Storage Security Rules
+// NOTE: Deploy after enabling Firebase Storage in the Firebase Console.
+// Database ID matches firebase-applet-config.json firestoreDatabaseId.
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny catch-all
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAllowedAttachmentType() {
+      return request.resource.contentType in [
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'application/pdf'
+      ];
+    }
+
+    function isAllowedSize() {
+      return request.resource.size > 0 && request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    function roleDoc() {
+      return firestore.get(/databases/ai-studio-2421e9fb-9996-4cb1-b7aa-55108bbc22d1/documents/userRoles/$(request.auth.uid));
+    }
+
+    function isBootstrappedOwnerAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'greeshmareddy3016@gmail.com';
+    }
+
+    function hasApprovedRole(roleName) {
+      return isSignedIn() && (
+        (roleName == 'admin' && isBootstrappedOwnerAdmin()) ||
+        (
+          roleDoc() != null
+          && roleDoc().data.approved == true
+          && roleDoc().data.role == roleName
+        )
+      );
+    }
+
+    function complaintDoc(complaintId) {
+      return firestore.get(/databases/ai-studio-2421e9fb-9996-4cb1-b7aa-55108bbc22d1/documents/complaints/$(complaintId));
+    }
+
+    function canReadComplaintFile(complaintId, uploaderUid) {
+      return isSignedIn() && (
+        request.auth.uid == uploaderUid ||
+        (
+          complaintDoc(complaintId) != null && (
+            complaintDoc(complaintId).data.createdBy == request.auth.uid ||
+            complaintDoc(complaintId).data.assignedToUid == request.auth.uid ||
+            (
+              complaintDoc(complaintId).data.visibility == 'operational' && (
+                hasApprovedRole('admin') ||
+                (
+                  hasApprovedRole('department_manager') &&
+                  roleDoc().data.departmentId != null &&
+                  complaintDoc(complaintId).data.assignedDepartmentId == roleDoc().data.departmentId
+                )
+              )
+            ) ||
+            (
+              complaintDoc(complaintId).data.visibility == 'restricted' &&
+              hasApprovedRole('grievance_officer')
+            )
+          )
+        )
+      );
+    }
+
+    // Reporter evidence attachments (uploaded before or with complaint creation)
+    match /complaints/{complaintId}/evidence/{uploaderUid}/{fileName} {
+      allow read: if canReadComplaintFile(complaintId, uploaderUid);
+      allow create: if isSignedIn()
+        && request.auth.uid == uploaderUid
+        && fileName.size() <= 160
+        && isAllowedAttachmentType()
+        && isAllowedSize();
+      allow update: if false;
+      allow delete: if isSignedIn() && request.auth.uid == uploaderUid
+        && complaintDoc(complaintId) == null;
+    }
+
+    // Resolution after-repair photos (authorized assignees / admins / grievance officers)
+    match /complaints/{complaintId}/resolution/{uploaderUid}/{fileName} {
+      allow read: if canReadComplaintFile(complaintId, uploaderUid);
+      allow create: if isSignedIn()
+        && request.auth.uid == uploaderUid
+        && fileName.size() <= 160
+        && isAllowedAttachmentType()
+        && isAllowedSize()
+        && complaintDoc(complaintId) != null
+        && (
+          (
+            complaintDoc(complaintId).data.visibility == 'operational' && (
+              hasApprovedRole('admin') ||
+              complaintDoc(complaintId).data.assignedToUid == request.auth.uid ||
+              (
+                hasApprovedRole('department_manager') &&
+                roleDoc().data.departmentId != null &&
+                complaintDoc(complaintId).data.assignedDepartmentId == roleDoc().data.departmentId
+              )
+            )
+          ) ||
+          (
+            complaintDoc(complaintId).data.visibility == 'restricted' &&
+            hasApprovedRole('grievance_officer')
+          )
+        );
+      allow update, delete: if false;
+    }
+  }
+}

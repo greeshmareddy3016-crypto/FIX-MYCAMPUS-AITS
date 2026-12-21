@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+server.js
+
+# Local environment files and secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+serviceAccount*.json
+*-adminsdk-*.json
+
+# Firebase emulator and logs
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+emulator-data/
+
+# Test reports
+coverage/
+playwright-report/
+test-results/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

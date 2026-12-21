@@ -1,0 +1,341 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Safe user profile metadata without privileged role authority.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["displayName", "email", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "UserRole": {
+      "title": "UserRole",
+      "description": "Protected RBAC role document managed exclusively by admins or Firebase Console bootstrap.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["student", "faculty", "staff", "department_manager", "admin", "grievance_officer"]
+        },
+        "approved": { "type": "boolean" },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "assignedLocationIds": { "type": "array" },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "approved", "createdAt", "updatedAt"]
+    },
+    "RoleRequest": {
+      "title": "RoleRequest",
+      "description": "User-submitted request for faculty or staff role approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "requestedRole": { "type": "string", "enum": ["faculty", "staff"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "requestedRole", "note", "status", "createdAt", "updatedAt"]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Campus operational issue or confidential restricted grievance report.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string", "minLength": 18, "maxLength": 32, "pattern": "^FMC-KDP-[0-9]{8}-[A-Z0-9]{8}$" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterRole": {
+          "type": "string",
+          "enum": ["student", "faculty", "staff", "department_manager", "admin", "grievance_officer"]
+        },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 5, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 15, "maxLength": 4000 },
+        "locationText": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "locationId": { "type": "string", "maxLength": 128 },
+        "priority": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "submitted",
+            "under_review",
+            "assigned",
+            "in_progress",
+            "resolved_pending_reporter",
+            "closed",
+            "reopened",
+            "rejected"
+          ]
+        },
+        "visibility": { "type": "string", "enum": ["operational", "restricted"] },
+        "publicApproved": { "type": "boolean" },
+        "safetyFlagged": { "type": "boolean" },
+        "assignedDepartmentId": { "type": "string", "maxLength": 128 },
+        "assignedToUid": { "type": "string", "maxLength": 128 },
+        "dueAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "resolutionSummary": { "type": "string", "maxLength": 2000 },
+        "rejectionReason": { "type": "string", "maxLength": 1000 },
+        "reopenReason": { "type": "string", "maxLength": 1000 },
+        "relatedComplaintIds": { "type": "array" },
+        "attachments": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ticketId",
+        "createdBy",
+        "reporterRole",
+        "categoryId",
+        "title",
+        "description",
+        "locationText",
+        "priority",
+        "status",
+        "visibility",
+        "publicApproved",
+        "safetyFlagged",
+        "relatedComplaintIds",
+        "attachments",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OperationalSummary": {
+      "title": "OperationalSummary",
+      "description": "Anonymized non-sensitive summary explicitly approved by an administrator for campus visibility.",
+      "type": "object",
+      "properties": {
+        "complaintId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketId": { "type": "string", "minLength": 18, "maxLength": 32 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 5, "maxLength": 140 },
+        "locationText": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "priority": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "submitted",
+            "under_review",
+            "assigned",
+            "in_progress",
+            "resolved_pending_reporter",
+            "closed",
+            "reopened",
+            "rejected"
+          ]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["complaintId", "ticketId", "categoryId", "title", "locationText", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "ComplaintEvent": {
+      "title": "ComplaintEvent",
+      "description": "Immutable auditable lifecycle timeline event for a complaint.",
+      "type": "object",
+      "properties": {
+        "complaintId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorRole": {
+          "type": "string",
+          "enum": ["student", "faculty", "staff", "department_manager", "admin", "grievance_officer"]
+        },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "created",
+            "status_changed",
+            "assigned",
+            "due_date_updated",
+            "clarification_requested",
+            "reporter_confirmed",
+            "reporter_reopened",
+            "resolution_attached",
+            "duplicate_linked",
+            "visibility_updated"
+          ]
+        },
+        "fromStatus": { "type": "string", "maxLength": 40 },
+        "toStatus": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["complaintId", "actorUid", "actorRole", "eventType", "fromStatus", "toStatus", "note", "createdAt"]
+    },
+    "ComplaintMessage": {
+      "title": "ComplaintMessage",
+      "description": "Validated message thread entry linked to a complaint.",
+      "type": "object",
+      "properties": {
+        "complaintId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": {
+          "type": "string",
+          "enum": ["student", "faculty", "staff", "department_manager", "admin", "grievance_officer"]
+        },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "isClarificationRequest": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["complaintId", "senderUid", "senderRole", "body", "isClarificationRequest", "createdAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Admin-managed campus maintenance/service department.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "active", "createdAt", "updatedAt"]
+    },
+    "CampusLocation": {
+      "title": "CampusLocation",
+      "description": "Admin-managed verified campus building, block, or area.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "area": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "active", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Admin-managed issue category.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "active", "sortOrder", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Per-user in-app notification with minimal safe preview text.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "complaintId": { "type": "string", "maxLength": 128 },
+        "ticketId": { "type": "string", "maxLength": 32 },
+        "type": {
+          "type": "string",
+          "enum": ["submitted", "assigned", "status_changed", "clarification_requested", "resolved", "verification", "reopened"]
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "complaintId", "ticketId", "type", "title", "message", "read", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only privileged action audit record.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 40 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorRole", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Admin-managed platform settings and SLA policies.",
+      "type": "object",
+      "properties": {
+        "prototypeNoticeEnabled": { "type": "boolean" },
+        "prototypeNoticeText": { "type": "string", "maxLength": 300 },
+        "allowedEmailDomains": { "type": "array" },
+        "slaHoursLow": { "type": "number" },
+        "slaHoursNormal": { "type": "number" },
+        "slaHoursHigh": { "type": "number" },
+        "slaHoursCritical": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["prototypeNoticeEnabled", "prototypeNoticeText", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles readable only by owner or approved admin."
+    },
+    "/userRoles/{uid}": {
+      "schema": { "$ref": "#/entities/UserRole" },
+      "description": "Protected RBAC role documents. Self-writes are strictly prohibited."
+    },
+    "/roleRequests/{uid}": {
+      "schema": { "$ref": "#/entities/RoleRequest" },
+      "description": "Self-submitted faculty/staff role requests awaiting admin review."
+    },
+    "/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/Complaint" },
+      "description": "Operational campus issues and restricted confidential grievances."
+    },
+    "/operationalSummaries/{complaintId}": {
+      "schema": { "$ref": "#/entities/OperationalSummary" },
+      "description": "Anonymized operational summaries explicitly approved by admin; excludes restricted grievances."
+    },
+    "/complaintEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/ComplaintEvent" },
+      "description": "Append-only immutable complaint timeline events."
+    },
+    "/complaintMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ComplaintMessage" },
+      "description": "Validated participant-scoped messages attached to a complaint."
+    },
+    "/departments/{departmentId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Admin-managed campus service departments (empty by default)."
+    },
+    "/campusLocations/{locationId}": {
+      "schema": { "$ref": "#/entities/CampusLocation" },
+      "description": "Admin-managed verified campus locations (empty by default)."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Admin-managed generic issue categories."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User-scoped in-app notifications with minimal safe previews."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only administrative audit logs."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Non-secret platform configuration and SLA policy."
+    }
+  }
+}

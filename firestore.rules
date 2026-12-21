@@ -1,0 +1,721 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalTimestamp(data, key) {
+      return !(key in data) || data[key] == null || data[key] is timestamp;
+    }
+
+    function isValidRoleName(role) {
+      return role in ['student', 'faculty', 'staff', 'department_manager', 'admin', 'grievance_officer'];
+    }
+
+    function isValidStatus(status) {
+      return status in [
+        'submitted',
+        'under_review',
+        'assigned',
+        'in_progress',
+        'resolved_pending_reporter',
+        'closed',
+        'reopened',
+        'rejected'
+      ];
+    }
+
+    function isValidPriority(priority) {
+      return priority in ['low', 'normal', 'high', 'critical'];
+    }
+
+    function isValidVisibility(visibility) {
+      return visibility in ['operational', 'restricted'];
+    }
+
+    function hasRoleDoc(uid) {
+      return exists(/databases/$(database)/documents/userRoles/$(uid));
+    }
+
+    function getRoleDoc(uid) {
+      return get(/databases/$(database)/documents/userRoles/$(uid)).data;
+    }
+
+    function isApprovedRole(roleName) {
+      return isSignedIn()
+        && hasRoleDoc(request.auth.uid)
+        && getRoleDoc(request.auth.uid).approved == true
+        && getRoleDoc(request.auth.uid).role == roleName;
+    }
+
+    function isBootstrappedOwnerAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'greeshmareddy3016@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwnerAdmin() || isApprovedRole('admin');
+    }
+
+    function isGrievanceOfficer() {
+      return isApprovedRole('grievance_officer');
+    }
+
+    function isDepartmentManager() {
+      return isApprovedRole('department_manager');
+    }
+
+    function isDeptManagerFor(departmentId) {
+      return departmentId is string
+        && departmentId.size() > 0
+        && isDepartmentManager()
+        && ('departmentId' in getRoleDoc(request.auth.uid))
+        && getRoleDoc(request.auth.uid).departmentId == departmentId;
+    }
+
+    function effectiveRole() {
+      return isBootstrappedOwnerAdmin()
+        ? 'admin'
+        : (isSignedIn() && hasRoleDoc(request.auth.uid) && getRoleDoc(request.auth.uid).approved == true)
+          ? getRoleDoc(request.auth.uid).role
+          : 'student';
+    }
+
+    function isNotSuspended() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'active';
+    }
+
+    function isUnassigned(c) {
+      return !('assignedToUid' in c) || c.assignedToUid == null;
+    }
+
+    function canAccessComplaintData(c) {
+      return isSignedIn() && (
+        c.createdBy == request.auth.uid ||
+        (c.visibility == 'operational' && (
+          isAdmin() ||
+          c.assignedToUid == request.auth.uid ||
+          isDeptManagerFor(c.assignedDepartmentId)
+        )) ||
+        (c.visibility == 'restricted' && isGrievanceOfficer() && (
+          isUnassigned(c) || c.assignedToUid == request.auth.uid
+        ))
+      );
+    }
+
+    function canAccessComplaintById(complaintId) {
+      return isValidId(complaintId)
+        && exists(/databases/$(database)/documents/complaints/$(complaintId))
+        && canAccessComplaintData(get(/databases/$(database)/documents/complaints/$(complaintId)).data);
+    }
+
+    function canAccessComplaintAfterById(complaintId) {
+      return isValidId(complaintId)
+        && existsAfter(/databases/$(database)/documents/complaints/$(complaintId))
+        && canAccessComplaintData(getAfter(/databases/$(database)/documents/complaints/$(complaintId)).data);
+    }
+
+    function canManageOperational(c) {
+      return c.visibility == 'operational' && (
+        isAdmin() ||
+        c.assignedToUid == request.auth.uid ||
+        isDeptManagerFor(c.assignedDepartmentId)
+      );
+    }
+
+    function canManageRestricted(c) {
+      return c.visibility == 'restricted'
+        && isGrievanceOfficer()
+        && (isUnassigned(c) || c.assignedToUid == request.auth.uid);
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['displayName', 'email', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['displayName', 'email', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.accountStatus in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserRole(data) {
+      return data.keys().hasAll(['role', 'approved', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['role', 'approved', 'departmentId', 'assignedLocationIds', 'approvedBy', 'createdAt', 'updatedAt'])
+        && isValidRoleName(data.role)
+        && data.approved is bool
+        && isValidOptionalString(data, 'departmentId', 128)
+        && isValidOptionalString(data, 'approvedBy', 128)
+        && (
+          !('assignedLocationIds' in data) ||
+          data.assignedLocationIds == null ||
+          (data.assignedLocationIds is list && data.assignedLocationIds.size() <= 25 && (data.assignedLocationIds.size() == 0 || data.assignedLocationIds[0] is string))
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoleRequest(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'requestedRole', 'note', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'requestedRole', 'note', 'status', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.requestedRole in ['faculty', 'staff']
+        && data.note is string && data.note.size() <= 500
+        && data.status in ['pending', 'approved', 'rejected']
+        && isValidOptionalString(data, 'reviewedBy', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttachmentList(attachments) {
+      return attachments is list
+        && attachments.size() <= 6
+        && (
+          attachments.size() == 0 || (
+            attachments[0] is map
+            && attachments[0].keys().hasAll(['path', 'url', 'name', 'contentType', 'size', 'kind'])
+            && attachments[0].keys().hasOnly(['path', 'url', 'name', 'contentType', 'size', 'kind'])
+            && attachments[0].path is string && attachments[0].path.size() <= 300
+            && attachments[0].url is string && attachments[0].url.size() <= 1000
+            && attachments[0].name is string && attachments[0].name.size() <= 160
+            && attachments[0].contentType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+            && attachments[0].size is number && attachments[0].size > 0 && attachments[0].size <= 10485760
+            && attachments[0].kind in ['evidence', 'resolution']
+          )
+        );
+    }
+
+    function isValidComplaint(data) {
+      return data.keys().hasAll([
+          'ticketId', 'createdBy', 'reporterRole', 'categoryId',
+          'title', 'description', 'locationText', 'priority',
+          'status', 'visibility', 'publicApproved', 'safetyFlagged',
+          'relatedComplaintIds', 'attachments', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ticketId', 'createdBy', 'reporterRole', 'categoryId',
+          'title', 'description', 'locationText', 'locationId',
+          'priority', 'status', 'visibility', 'publicApproved',
+          'safetyFlagged', 'assignedDepartmentId', 'assignedToUid',
+          'dueAt', 'resolvedAt', 'closedAt', 'resolutionSummary',
+          'rejectionReason', 'reopenReason', 'relatedComplaintIds',
+          'attachments', 'createdAt', 'updatedAt'
+        ])
+        && data.ticketId is string && data.ticketId.size() >= 18 && data.ticketId.size() <= 32
+        && data.ticketId.matches('^FMC-KDP-[0-9]{8}-[A-Z0-9]{8}$')
+        && isValidId(data.createdBy)
+        && isValidRoleName(data.reporterRole)
+        && isValidId(data.categoryId) && data.categoryId.size() <= 64
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 140
+        && data.description is string && data.description.size() >= 15 && data.description.size() <= 4000
+        && data.locationText is string && data.locationText.size() >= 2 && data.locationText.size() <= 200
+        && isValidOptionalString(data, 'locationId', 128)
+        && isValidPriority(data.priority)
+        && isValidStatus(data.status)
+        && isValidVisibility(data.visibility)
+        && data.publicApproved is bool
+        && (data.visibility == 'operational' || data.publicApproved == false)
+        && data.safetyFlagged is bool
+        && isValidOptionalString(data, 'assignedDepartmentId', 128)
+        && isValidOptionalString(data, 'assignedToUid', 128)
+        && isValidOptionalTimestamp(data, 'dueAt')
+        && isValidOptionalTimestamp(data, 'resolvedAt')
+        && isValidOptionalTimestamp(data, 'closedAt')
+        && isValidOptionalString(data, 'resolutionSummary', 2000)
+        && isValidOptionalString(data, 'rejectionReason', 1000)
+        && isValidOptionalString(data, 'reopenReason', 1000)
+        && data.relatedComplaintIds is list && data.relatedComplaintIds.size() <= 10
+        && (data.relatedComplaintIds.size() == 0 || data.relatedComplaintIds[0] is string)
+        && isValidAttachmentList(data.attachments)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStatusTransition(fromStatus, toStatus) {
+      return fromStatus == toStatus || (
+        (fromStatus == 'submitted' && toStatus in ['under_review', 'assigned', 'rejected']) ||
+        (fromStatus == 'under_review' && toStatus in ['assigned', 'in_progress', 'rejected']) ||
+        (fromStatus == 'assigned' && toStatus in ['in_progress', 'resolved_pending_reporter', 'rejected', 'under_review']) ||
+        (fromStatus == 'in_progress' && toStatus in ['resolved_pending_reporter', 'assigned', 'rejected']) ||
+        (fromStatus == 'resolved_pending_reporter' && toStatus in ['closed', 'reopened']) ||
+        (fromStatus == 'reopened' && toStatus in ['under_review', 'assigned', 'in_progress', 'resolved_pending_reporter', 'rejected'])
+      );
+    }
+
+    function isValidOperationalSummary(data) {
+      return data.keys().hasAll([
+          'complaintId', 'ticketId', 'categoryId', 'title',
+          'locationText', 'priority', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'complaintId', 'ticketId', 'categoryId', 'title',
+          'locationText', 'priority', 'status', 'createdAt', 'updatedAt', 'resolvedAt'
+        ])
+        && isValidId(data.complaintId)
+        && data.ticketId is string && data.ticketId.size() >= 18 && data.ticketId.size() <= 32
+        && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 64
+        && data.title is string && data.title.size() >= 5 && data.title.size() <= 140
+        && data.locationText is string && data.locationText.size() >= 2 && data.locationText.size() <= 200
+        && isValidPriority(data.priority)
+        && isValidStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && isValidOptionalTimestamp(data, 'resolvedAt');
+    }
+
+    function isValidComplaintEvent(data) {
+      return data.keys().hasAll([
+          'complaintId', 'actorUid', 'actorRole', 'eventType',
+          'fromStatus', 'toStatus', 'note', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'complaintId', 'actorUid', 'actorRole', 'eventType',
+          'fromStatus', 'toStatus', 'note', 'createdAt'
+        ])
+        && isValidId(data.complaintId)
+        && isValidId(data.actorUid)
+        && isValidRoleName(data.actorRole)
+        && data.eventType in [
+          'created', 'status_changed', 'assigned', 'due_date_updated',
+          'clarification_requested', 'reporter_confirmed', 'reporter_reopened',
+          'resolution_attached', 'duplicate_linked', 'visibility_updated'
+        ]
+        && data.fromStatus is string && data.fromStatus.size() <= 40
+        && data.toStatus is string && data.toStatus.size() <= 40
+        && data.note is string && data.note.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidComplaintMessage(data) {
+      return data.keys().hasAll(['complaintId', 'senderUid', 'senderRole', 'body', 'isClarificationRequest', 'createdAt'])
+        && data.keys().hasOnly(['complaintId', 'senderUid', 'senderRole', 'body', 'isClarificationRequest', 'createdAt'])
+        && isValidId(data.complaintId)
+        && isValidId(data.senderUid)
+        && isValidRoleName(data.senderRole)
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && data.isClarificationRequest is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['name', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'description', 'active', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && isValidOptionalString(data, 'description', 400)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCampusLocation(data) {
+      return data.keys().hasAll(['name', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'area', 'active', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && isValidOptionalString(data, 'area', 120)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['name', 'active', 'sortOrder', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'description', 'active', 'sortOrder', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && isValidOptionalString(data, 'description', 300)
+        && data.active is bool
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['recipientUid', 'complaintId', 'ticketId', 'type', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['recipientUid', 'complaintId', 'ticketId', 'type', 'title', 'message', 'read', 'createdAt'])
+        && isValidId(data.recipientUid)
+        && isValidId(data.complaintId)
+        && data.ticketId is string && data.ticketId.size() <= 32
+        && data.type in ['submitted', 'assigned', 'status_changed', 'clarification_requested', 'resolved', 'verification', 'reopened']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && isValidId(data.actorUid)
+        && data.actorRole is string && data.actorRole.size() <= 40
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.targetType is string && data.targetType.size() <= 40
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['prototypeNoticeEnabled', 'prototypeNoticeText', 'updatedAt'])
+        && data.keys().hasOnly([
+          'prototypeNoticeEnabled', 'prototypeNoticeText', 'allowedEmailDomains',
+          'slaHoursLow', 'slaHoursNormal', 'slaHoursHigh', 'slaHoursCritical',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.prototypeNoticeEnabled is bool
+        && data.prototypeNoticeText is string && data.prototypeNoticeText.size() <= 300
+        && (
+          !('allowedEmailDomains' in data) ||
+          (data.allowedEmailDomains is list && data.allowedEmailDomains.size() <= 20 && (data.allowedEmailDomains.size() == 0 || data.allowedEmailDomains[0] is string))
+        )
+        && (!('slaHoursLow' in data) || (data.slaHoursLow is number && data.slaHoursLow >= 1 && data.slaHoursLow <= 2160))
+        && (!('slaHoursNormal' in data) || (data.slaHoursNormal is number && data.slaHoursNormal >= 1 && data.slaHoursNormal <= 2160))
+        && (!('slaHoursHigh' in data) || (data.slaHoursHigh is number && data.slaHoursHigh >= 1 && data.slaHoursHigh <= 2160))
+        && (!('slaHoursCritical' in data) || (data.slaHoursCritical is number && data.slaHoursCritical >= 1 && data.slaHoursCritical <= 2160))
+        && data.updatedAt is timestamp
+        && isValidOptionalString(data, 'updatedBy', 128);
+    }
+
+    // ---------- Collection Rules ----------
+
+    // 1. User profiles (PII isolated to owner or approved admin)
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserProfile(incoming())
+        && incoming().accountStatus == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (request.auth.uid == uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // 2. Protected RBAC role documents (strictly NO self-write)
+    match /userRoles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(uid)
+        && isValidUserRole(incoming())
+        && incoming().approvedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(uid)
+        && isValidUserRole(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().approvedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'approved', 'departmentId', 'assignedLocationIds', 'approvedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 3. Faculty/Staff role upgrade requests (never admin/manager/grievance_officer)
+    match /roleRequests/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidRoleRequest(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isValidRoleRequest(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 4. Complaints (operational + restricted grievance segregation)
+    match /complaints/{complaintId} {
+      allow get: if isSignedIn() && isValidId(complaintId) && canAccessComplaintData(existing());
+      allow list: if isSignedIn() && (
+        resource.data.createdBy == request.auth.uid ||
+        resource.data.assignedToUid == request.auth.uid ||
+        (resource.data.visibility == 'operational' && (
+          isAdmin() ||
+          isDeptManagerFor(resource.data.assignedDepartmentId)
+        )) ||
+        (resource.data.visibility == 'restricted' && isGrievanceOfficer() && (
+          !('assignedToUid' in resource.data) ||
+          resource.data.assignedToUid == null ||
+          resource.data.assignedToUid == request.auth.uid
+        ))
+      );
+
+      allow create: if isSignedIn()
+        && isValidId(complaintId)
+        && isNotSuspended()
+        && isValidComplaint(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().reporterRole == effectiveRole()
+        && incoming().status == 'submitted'
+        && incoming().publicApproved == false
+        && (!('assignedToUid' in incoming()) || incoming().assignedToUid == null)
+        && (!('assignedDepartmentId' in incoming()) || incoming().assignedDepartmentId == null)
+        && (!('dueAt' in incoming()) || incoming().dueAt == null)
+        && (!('resolvedAt' in incoming()) || incoming().resolvedAt == null)
+        && (!('closedAt' in incoming()) || incoming().closedAt == null)
+        && (!('resolutionSummary' in incoming()) || incoming().resolutionSummary == null)
+        && (!('rejectionReason' in incoming()) || incoming().rejectionReason == null)
+        && (!('reopenReason' in incoming()) || incoming().reopenReason == null)
+        && incoming().relatedComplaintIds.size() == 0
+        && (incoming().attachments.size() == 0 || (
+          incoming().attachments[0].kind == 'evidence' &&
+          incoming().attachments[0].path.matches('^complaints/.*')
+        ))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(complaintId)
+        && isValidComplaint(incoming())
+        && incoming().ticketId == existing().ticketId
+        && incoming().createdBy == existing().createdBy
+        && incoming().reporterRole == existing().reporterRole
+        && incoming().visibility == existing().visibility
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action A: Reporter confirms resolution (resolved_pending_reporter -> closed)
+          (
+            existing().createdBy == request.auth.uid
+            && existing().status == 'resolved_pending_reporter'
+            && incoming().status == 'closed'
+            && incoming().closedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'closedAt', 'updatedAt'])
+          ) ||
+          // Action B: Reporter requests reopening with a reason (resolved_pending_reporter -> reopened)
+          (
+            existing().createdBy == request.auth.uid
+            && existing().status == 'resolved_pending_reporter'
+            && incoming().status == 'reopened'
+            && incoming().reopenReason is string && incoming().reopenReason.size() >= 5
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reopenReason', 'updatedAt'])
+          ) ||
+          // Action C: Operational admin manages triage, assignment, due date, duplicates, public summary flag, status
+          (
+            existing().visibility == 'operational'
+            && isAdmin()
+            && isValidStatusTransition(existing().status, incoming().status)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'priority', 'assignedDepartmentId', 'assignedToUid',
+              'dueAt', 'resolvedAt', 'closedAt', 'resolutionSummary',
+              'rejectionReason', 'relatedComplaintIds', 'publicApproved',
+              'attachments', 'updatedAt'
+            ])
+          ) ||
+          // Action D: Assigned staff or authorized department manager progresses operational complaint
+          (
+            existing().visibility == 'operational'
+            && canManageOperational(existing())
+            && !isAdmin()
+            && existing().status != 'closed'
+            && isValidStatusTransition(existing().status, incoming().status)
+            && incoming().status in ['under_review', 'in_progress', 'resolved_pending_reporter']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'resolvedAt', 'resolutionSummary', 'attachments', 'updatedAt'
+            ])
+          ) ||
+          // Action E: Grievance officer manages restricted complaint
+          (
+            canManageRestricted(existing())
+            && isValidStatusTransition(existing().status, incoming().status)
+            && incoming().publicApproved == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'priority', 'assignedToUid', 'dueAt',
+              'resolvedAt', 'closedAt', 'resolutionSummary',
+              'rejectionReason', 'attachments', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 5. Anonymized Operational Summaries (no reporter PII, no restricted complaints)
+    match /operationalSummaries/{complaintId} {
+      allow get: if isSignedIn() && isValidId(complaintId);
+      allow list: if isSignedIn();
+      allow create, update: if isAdmin()
+        && isValidId(complaintId)
+        && isValidOperationalSummary(incoming())
+        && incoming().complaintId == complaintId
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/complaints/$(complaintId))
+        && get(/databases/$(database)/documents/complaints/$(complaintId)).data.visibility == 'operational';
+      allow delete: if isAdmin() && isValidId(complaintId);
+    }
+
+    // 6. Immutable Complaint Timeline Events (supports atomic batch creation via existsAfter/getAfter)
+    match /complaintEvents/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && canAccessComplaintById(existing().complaintId);
+      allow list: if isSignedIn() && canAccessComplaintById(resource.data.complaintId);
+      allow create: if isSignedIn()
+        && isValidId(eventId)
+        && isValidComplaintEvent(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().actorRole == effectiveRole()
+        && incoming().createdAt == request.time
+        && canAccessComplaintAfterById(incoming().complaintId);
+      allow update, delete: if false;
+    }
+
+    // 7. Complaint Messages (validated participant-only thread)
+    match /complaintMessages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && canAccessComplaintById(existing().complaintId);
+      allow list: if isSignedIn() && canAccessComplaintById(resource.data.complaintId);
+      allow create: if isSignedIn()
+        && isValidId(messageId)
+        && isValidComplaintMessage(incoming())
+        && incoming().senderUid == request.auth.uid
+        && incoming().senderRole == effectiveRole()
+        && incoming().createdAt == request.time
+        && canAccessComplaintById(incoming().complaintId);
+      allow update, delete: if false;
+    }
+
+    // 8. Admin-managed Departments (empty by default)
+    match /departments/{departmentId} {
+      allow get: if isSignedIn() && isValidId(departmentId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin()
+        && isValidId(departmentId)
+        && isValidDepartment(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(departmentId)
+        && isValidDepartment(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(departmentId);
+    }
+
+    // 9. Admin-managed Campus Locations (empty by default)
+    match /campusLocations/{locationId} {
+      allow get: if isSignedIn() && isValidId(locationId);
+      allow list: if isSignedIn();
+      allow create: if isAdmin()
+        && isValidId(locationId)
+        && isValidCampusLocation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(locationId)
+        && isValidCampusLocation(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'area', 'active', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(locationId);
+    }
+
+    // 10. Admin-managed Categories
+    match /categories/{categoryId} {
+      allow get: if isSignedIn() && isValidId(categoryId);
+      allow list: if isSignedIn();
+      allow create, update: if isAdmin()
+        && isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    // 11. Notifications (owner-scoped reads & mark-read)
+    match /notifications/{notificationId} {
+      allow get: if isSignedIn() && isValidId(notificationId) && existing().recipientUid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().read == false
+        && incoming().createdAt == request.time
+        && (
+          incoming().recipientUid == request.auth.uid ||
+          isAdmin() ||
+          isGrievanceOfficer() ||
+          isDepartmentManager() ||
+          canAccessComplaintById(incoming().complaintId)
+        );
+      allow update: if isSignedIn()
+        && isValidId(notificationId)
+        && existing().recipientUid == request.auth.uid
+        && isValidNotification(incoming())
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isSignedIn() && isValidId(notificationId) && existing().recipientUid == request.auth.uid;
+    }
+
+    // 12. Append-only Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if (isAdmin() || isGrievanceOfficer())
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().actorRole == effectiveRole()
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 13. Non-secret App Configuration & SLA Policy
+    match /settings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidId(settingId)
+        && isValidAppConfig(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}
